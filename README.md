@@ -213,7 +213,8 @@ GoatCounter reads `ref` as the source and `utm_campaign` as the campaign.
 Weekly report: `.github/workflows/weekly-report.yml` runs `tools/weekly_report.py --send` every Monday and
 e-mails the past week's stats through Web3Forms to the contact form's inbox (not published anywhere: the repo
 and its Actions logs are public). Secrets: `GOATCOUNTER_API_TOKEN` (GoatCounter -> your name in the top menu ->
-API -> only "Read statistics", only this site) and `CONTACT_FORM_KEY`.
+API -> only "Read statistics", only this site) and `CONTACT_FORM_KEY`. To send a past week, run the workflow by
+hand with `end` = the Monday after that week.
 
 "What's new" digest: `.github/workflows/site-digest.yml` runs every Sunday at 9:00 Spanish time and e-mails (same Web3Forms channel)
 what changed on the Russian pages over the week, in plain words for readers: new pages with their summary and
