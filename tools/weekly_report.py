@@ -21,6 +21,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
+# Seconds to wait before each repeat of a failed GoatCounter request.
+RETRY_WAITS = (2, 5, 10, 20)
 READ_EVENTS = ("read-50", "read-90", "time-1m", "time-3m")
 
 
@@ -37,14 +39,16 @@ class API:
         url = self.base + path + "?" + urllib.parse.urlencode(params)
         req = urllib.request.Request(url, headers={"Authorization": "Bearer " + self.token,
                                                    "Content-Type": "application/json"})
-        for attempt in range(5):
+        for wait in RETRY_WAITS + (None,):
             time.sleep(0.3)  # the API allows 4 requests per second
             try:
                 with urllib.request.urlopen(req, timeout=30) as r:
                     return json.load(r)
             except urllib.error.HTTPError as e:
-                if e.code == 429 and attempt < 4:
-                    time.sleep(2)
+                # GoatCounter answers 404 to the first request of a token not used for a day (it updates the
+                # token's last use and loses its owner on the way); the next request works.
+                if wait and (e.code in (404, 429) or e.code >= 500):
+                    time.sleep(wait)
                     continue
                 fail("%s -> HTTP %d: %s" % (url, e.code, e.read()[:300].decode("utf-8", "replace")))
 
