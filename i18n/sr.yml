@@ -148,3 +148,9 @@ open_to: "Otvoren za rad na daljinu · spreman za preseljenje"
 open_also: "Zanimaju me i sporedni projekti, konsalting, podučavanje, predavanja i putovanja na konferencije — i sve što je zabavno."
 # aria-label of the breadcrumb trail (Home › Section › Page) on inner pages
 aria_breadcrumbs: Putanja do stranice
+
+# privacy page (content/privacy.<lang>.html) and 404 page
+privacy_title: Privatnost
+privacy_description: "Koje podatke prikuplja favorart.github.io: kontakt formular, statistika poseta i spoljni servisi."
+nf_title: Stranica nije pronađena
+nf_text: "Stranica je možda premeštena ili u adresi postoji greška."

@@ -22,8 +22,9 @@ import threading
 from playwright.sync_api import sync_playwright
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from build import SHORT_WORDS  # noqa: E402  the same lists the build binds with non-breaking spaces
+from markup import SHORT_WORDS  # noqa: E402  the same lists the build binds with non-breaking spaces
 
+NOT_FOUND = "/no-such-page/"  # any missing address shows 404.html, in the language of the address
 WIDTHS = [375, 768, 1280]
 THEMES = ["light", "dark"]
 # single-line elements; the article's end buttons are exempt: on a phone a long call to action ("LinkedIn sahifasida
@@ -85,7 +86,7 @@ def pages_to_check(site, check_all):
     i18n = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "i18n")
     langs = sorted(str(yaml.safe_load(open(os.path.join(i18n, f), encoding="utf-8")).get("prefix") or "")
                    for f in os.listdir(i18n) if f.endswith(".yml"))
-    paths = ["/", "/writing/", "/projects/", "/courses/", "/cv/"]
+    paths = ["/", "/writing/", "/projects/", "/courses/", "/cv/", "/privacy/", NOT_FOUND]
     for sec in ("writing", "projects", "courses"):
         items = sorted(d for d in os.listdir(os.path.join(site, sec))
                        if d != "covers" and os.path.isfile(os.path.join(site, sec, d, "index.html")))
@@ -97,6 +98,15 @@ def serve(site):
     class Quiet(http.server.SimpleHTTPRequestHandler):
         def log_message(self, *a):
             pass
+
+        def send_error(self, code, message=None, explain=None):  # like GitHub Pages: 404.html for a missing address
+            with open(os.path.join(site, "404.html"), "rb") as f:
+                body = f.read()
+            self.send_response(code)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
     handler = functools.partial(Quiet, directory=site)
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
@@ -121,15 +131,14 @@ def main():
             for w in WIDTHS:
                 ctx = br.new_context(viewport={"width": w, "height": 900}, color_scheme=theme)
                 pg = ctx.new_page()
-                pg.route("**/*", lambda r: r.abort() if not r.request.url.startswith(base) and
-                         "fonts.g" not in r.request.url else r.continue_())  # no analytics/external calls
+                pg.route("**/*", lambda r: r.continue_() if r.request.url.startswith(base) else r.abort())  # no analytics/external calls
                 for lang in langs:
                     code = lang.strip("/") or "en"
                     for path in paths:
                         url = base + lang + path
                         resp = pg.goto(url, wait_until="networkidle")
                         renders += 1
-                        if not resp or resp.status != 200:
+                        if not resp or resp.status != (404 if path == NOT_FOUND else 200):
                             found.append({"url": lang + path, "w": w, "theme": theme, "kind": "http",
                                           "what": str(resp.status if resp else "no response")})
                             continue

@@ -136,3 +136,9 @@ open_to: "Masofaviy ishga ochiqman · koʻchib oʻtishga tayyorman"
 open_also: "Shuningdek, qoʻshimcha loyihalar, konsalting, oʻqitish, konferensiyalarda maʼruzalar va safarlarga ham ochiqman — umuman, qiziqarli boʻlgan hamma narsaga."
 # aria-label of the breadcrumb trail (Home › Section › Page) on inner pages
 aria_breadcrumbs: Sahifa yoʻli
+
+# privacy page (content/privacy.<lang>.html) and 404 page
+privacy_title: Maxfiylik
+privacy_description: "favorart.github.io qanday maʼlumotlarni toʻplaydi: aloqa formasi, tashriflar statistikasi va tashqi xizmatlar."
+nf_title: Sahifa topilmadi
+nf_text: "Sahifa koʻchirilgan yoki manzilda xato boʻlishi mumkin."

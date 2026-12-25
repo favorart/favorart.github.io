@@ -1,0 +1,12 @@
+$blocks
+<script>
+  (function () {
+    var all = [].slice.call(document.querySelectorAll('.nf'));
+    var cur = all.filter(function (s) {
+      var p = s.getAttribute('data-prefix');
+      return p && location.pathname.indexOf(p + '/') === 0;
+    })[0] || all[0];
+    all.forEach(function (s) { s.hidden = s !== cur; });
+    document.documentElement.lang = cur.lang;
+  })();
+</script>

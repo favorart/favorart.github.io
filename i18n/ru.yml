@@ -141,3 +141,9 @@ open_to: "Открыт к удалённой работе и релокации"
 open_also: "А ещё открыт к сайд-проектам, консультациям, преподаванию, докладам и поездкам на конференции — и вообще ко всему интересному."
 # aria-label of the breadcrumb trail (Home › Section › Page) on inner pages
 aria_breadcrumbs: Навигационная цепочка
+
+# privacy page (content/privacy.<lang>.html) and 404 page
+privacy_title: Приватность
+privacy_description: "Какие данные собирает favorart.github.io: форма связи, статистика посещений и внешние сервисы."
+nf_title: Страница не найдена
+nf_text: "Возможно, страница переехала или в адресе опечатка."

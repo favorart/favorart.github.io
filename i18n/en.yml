@@ -128,3 +128,9 @@ open_to: "Open to remote roles · open to relocation"
 open_also: "Also up for side projects, consulting, teaching, conference talks and trips — and anything fun."
 # aria-label of the breadcrumb trail (Home › Section › Page) on inner pages
 aria_breadcrumbs: Breadcrumb
+
+# privacy page (content/privacy.<lang>.html) and 404 page
+privacy_title: Privacy
+privacy_description: "What data favorart.github.io collects: the contact form, visit statistics and outside services."
+nf_title: Page not found
+nf_text: "The page may have moved, or there is a typo in the address."

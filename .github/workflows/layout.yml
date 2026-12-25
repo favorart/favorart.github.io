@@ -2,8 +2,8 @@ name: Layout check
 
 # Every commit: build the site and check its layout in a headless browser for all languages, phone/tablet/desktop
 # widths and both themes (tools/layout_check.py: sideways scroll, touch targets under 40 px, wrapped dates/menu/
-# buttons, short words hanging at line ends). It does not block the deploy in pages.yml; a red check means
-# "look before the next push".
+# buttons, short words hanging at line ends), plus the tests of the text processing. A pull request into main
+# cannot be merged while it is red.
 on:
   push:
   pull_request:
@@ -21,18 +21,22 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
           cache: pip
       - run: pip install -r requirements.txt playwright
       - run: python -m playwright install --with-deps chromium
+      - run: python -m unittest discover -s tests -v
       - run: python build.py
+        env:
+          CONTACT_FORM_KEY: layout-check  # not a real key: without one the contact form is hidden and not checked
+      - run: python tools/check_links.py _site
       - run: python tools/check_text.py _site  # formulas, citations, unconverted Markdown
       - run: python tools/layout_check.py _site --json layout.json
       - if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: layout-findings
           path: layout.json

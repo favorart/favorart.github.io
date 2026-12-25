@@ -6,6 +6,9 @@
   Any new UI string or CV/home change must be made in all of them; translations get an independent review.
 - Terms already decided (content types, job titles, names): `docs/translation-glossary.md`. Use them; add new
   decisions there.
+- Text rules (Markdown, formulas, citations, typography) live in `markup.py`; a new rule or a fixed bug gets a test in
+  `tests/`.
+- A new outside service (script, font, form, statistics) → `content/privacy.<lang>.html` in every language.
 - Never put a personal email address into the repo or commits; commit as
   `9784285+favorart@users.noreply.github.com`.
 - A push to `main` deploys the live site.
@@ -79,4 +82,5 @@ the journal (`abstract_en` in sources.yml) and is not translated. Courses are no
 Russian). CV/home are translated by hand in `content/`.
 
 Covers with text (SVG made by `tools/make_covers.py`) exist per language: `cover-N.<lang>.svg` next to
-`cover-N.svg` (`--lang xx --author "Name"`); the build picks the one for the page's language.
+`cover-N.svg` (`--lang xx --author "Name"`); the build picks the one for the page's language. After any cover change
+run `python tools/make_og.py` and commit `og/`.
