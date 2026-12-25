@@ -34,9 +34,10 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-import markdown
 import yaml
 from pygments.formatters import HtmlFormatter
+
+from markup import NBSP, drop_title_line, linkify_bare, render_markdown, typo_nbsp
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 SITE_URL = "https://favorart.github.io"
@@ -44,6 +45,7 @@ LICENSE_URL = "https://github.com/favorart/favorart.github.io/blob/main/LICENSE"
 DEFAULT_LANG = "en"
 LANG_ORDER = ["en", "es", "ru", "sr", "uz"]  # order in the language switcher
 LANGS = {}  # filled in main(): code -> i18n dict
+SITEMAP = []  # paths of the pages search engines should index, filled by page()
 PAPERS = []  # paper items, for the publication links in the CV
 HOME_LATEST = 2  # cards per section on the home page
 # GoatCounter site code (https://<code>.goatcounter.com): cookie-free visit counter.
@@ -189,199 +191,6 @@ def split_front_matter(text, where):
     return meta, m.group(2)
 
 
-def gh_slugify(value, separator="-"):
-    """GitHub-like heading ids: keep unicode letters, drop punctuation."""
-    value = re.sub(r"<[^>]+>", "", value)
-    value = html.unescape(value).strip().lower()
-    value = re.sub(r"[^\w\- ]", "", value, flags=re.U)
-    return value.replace(" ", separator)
-
-
-LIST_RE = re.compile(r"^(\s*)([-*+]|\d+[.)])\s+\S")
-FENCE_RE = re.compile(r"^\s*(```|~~~)")
-
-
-STRIKE_RE = re.compile(r"(?<!~)~~(?=\S)(.+?)(?<=\S)~~(?!~)")
-
-
-def gfm_fixups(md_text):
-    """Bridge GitHub-flavoured Markdown habits that Python-Markdown does not accept:
-    lists/tables/fences right after a paragraph (no blank line), 2-space nested lists."""
-    out, in_fence, prev = [], False, ""
-    for line in md_text.replace("\r\n", "\n").split("\n"):
-        if FENCE_RE.match(line):
-            if not in_fence and prev.strip() and not LIST_RE.match(prev):
-                out.append("")
-            in_fence = not in_fence
-        elif not in_fence:
-            m = LIST_RE.match(line)
-            if m:
-                indent = len(m.group(1).expandtabs(4))
-                if indent and indent % 4:
-                    line = " " * (indent * 2) + line.lstrip()
-                if prev.strip() and not LIST_RE.match(prev) and not prev.startswith((" ", "\t")):
-                    out.append("")
-            elif line.startswith("|") and prev.strip() and not prev.startswith("|"):
-                out.append("")
-            # a hard line break written as a trailing backslash (Pandoc/CommonMark) -> two trailing spaces
-            if line.endswith("\\") and not line.endswith("\\\\"):
-                line = line[:-1].rstrip() + "  "
-            # ~~strikethrough~~ (GFM), outside inline code
-            if "~~" in line and "`" not in line:
-                line = STRIKE_RE.sub(lambda m: "<del>%s</del>" % m.group(1), line)
-        out.append(line)
-        prev = line
-    return "\n".join(out)
-
-
-MERMAID_RE = re.compile(r"^```mermaid[ \t]*\n(.*?)\n```[ \t]*$", re.M | re.S)
-
-
-def mermaid_blocks(text):
-    """```mermaid fences become <pre class="mermaid"> (drawn in the browser by mermaid.js, see templates/base.html)."""
-    return MERMAID_RE.sub(lambda m: '\n<pre class="mermaid">%s</pre>\n' % html.escape(m.group(1), quote=False), text)
-
-
-# TeX formulas: $$...$$ (display) and $...$ (inline), outside code. The source $ must hug the formula
-# ($x$, not "$5 and $10"), so prices stay text. They become <code class="math">, which the Markdown
-# converter, the typography pass and the link passes leave alone; KaTeX draws them in the browser
-# (templates/base.html), and without JS the reader still sees the TeX source.
-MATH_DISPLAY_RE = re.compile(r"\$\$(.+?)\$\$", re.S)
-MATH_INLINE_RE = re.compile(r"(?<![\\$\w])\$(?=[^\s$])([^$\n]*?[^\s$\\])\$(?![\w$])")
-CODE_SPAN_RE = re.compile(r"(`+).+?\1", re.S)
-
-
-def math_spans(text):
-    """Swap formulas for placeholders before Markdown (so _, *, ^ and backslashes inside stay as written)."""
-    found = []
-
-    def formulas(part):  # \$ is a literal dollar sign
-        return MATH_INLINE_RE.sub(keep(False), MATH_DISPLAY_RE.sub(keep(True), part)).replace("\\$", "$")
-
-    def keep(display):
-        def sub(m):
-            found.append((display, m.group(1).strip()))
-            return "MATHPH%dX" % (len(found) - 1)
-        return sub
-
-    out, in_fence = [], False
-    for chunk in re.split(r"(^[ \t]*(?:```|~~~).*$)", text, flags=re.M):
-        if FENCE_RE.match(chunk) and "\n" not in chunk:
-            in_fence = not in_fence
-        elif not in_fence:
-            pieces, pos = [], 0
-            for m in CODE_SPAN_RE.finditer(chunk):  # inline code keeps its $
-                part = chunk[pos:m.start()]
-                pieces += [formulas(part), m.group(0)]
-                pos = m.end()
-            pieces.append(formulas(chunk[pos:]))
-            chunk = "".join(pieces)
-        out.append(chunk)
-    return "".join(out), found
-
-
-def math_restore(html_text, found):
-    def tag(i):
-        display, tex = found[i]
-        return '<code class="math%s">%s</code>' % (" math-display" if display else "", html.escape(tex, quote=False))
-    # a display formula alone in a paragraph is a block of its own
-    html_text = re.sub(r"<p>\s*MATHPH(\d+)X\s*</p>",
-                       lambda m: '<p class="math-block">%s</p>' % tag(int(m.group(1))), html_text)
-    return re.sub(r"MATHPH(\d+)X", lambda m: tag(int(m.group(1))), html_text)
-
-
-# Citations: a reference list whose items start with [N] (literature) or {N} (sources) gets anchors, and every
-# [N] / {N} in the text of the same page (or `{N}` as code) becomes a link to its item.
-REF_ITEM_RE = re.compile(r"<(li|p)>(\s*(?:<p>)?\s*)([\[{])(\d+)([\]}])")  # a list item or a footnote paragraph
-CITE_RE = re.compile(r"\[(\d+(?:\s*,\s*\d+)*)\]|\{(\d+)\}")
-
-
-def numbered_refs(html_text, ids):
-    """A reference list written as a plain numbered list (1. 2. …): when the text cites [N], the last <ol> of
-    the page that has at least as many items as the largest N is the list, and its items become ref-1, ref-2, …"""
-    cited = [int(n) for m in CITE_RE.finditer(re.sub(r"<(pre|code)\b.*?</\1>", "", html_text, flags=re.S))
-             if m.group(1) for n in re.findall(r"\d+", m.group(1))]
-    opens = list(re.finditer(r"<ol(?:\s[^>]*)?>", html_text))
-    if not cited or not opens:
-        return html_text
-    m = opens[-1]
-    start = int((re.search(r'\bstart="(\d+)"', m.group(0)) or [0, 1])[1])
-    out, depth, n, pos = [], 0, start, m.end()
-    for tag in re.finditer(r"<(/?)(ol|ul|li)\b[^>]*>", html_text[m.end():]):
-        t = tag.group(0)
-        if tag.group(2) in ("ol", "ul"):
-            if tag.group(1) and depth == 0:
-                break
-            depth += -1 if tag.group(1) else 1
-        elif t == "<li>" and depth == 0:
-            out.append((m.end() + tag.start(), m.end() + tag.end(), n))
-            n += 1
-    if n - start < max(cited):
-        return html_text
-    for a, b, k in reversed(out):
-        html_text = html_text[:a] + '<li id="ref-%d">' % k + html_text[b:]
-        ids.add(("ref", str(k)))
-    return html_text
-
-
-def cite_links(html_text):
-    ids = set()
-
-    def anchor(m):  # the item's own label is hidden from the citation pass as REFLBL…
-        kind = "ref" if m.group(3) == "[" else "src"
-        if (kind, m.group(4)) in ids:  # the same number twice: only the first gets the anchor
-            return m.group(0).replace(m.group(3) + m.group(4), "REFLBL%s%sR" % ("1" if kind == "ref" else "2", m.group(4)), 1)
-        ids.add((kind, m.group(4)))
-        return '<%s id="%s-%s">%sREFLBL%s%sR' % (m.group(1), kind, m.group(4), m.group(2), "1" if kind == "ref" else "2",
-                                                 m.group(4))
-    html_text = REF_ITEM_RE.sub(anchor, html_text)
-    if not ids:
-        html_text = numbered_refs(html_text, ids)
-    if not ids:
-        return html_text
-
-    def link(kind, n, label):
-        return '<a class="cite" href="#%s-%s">%s</a>' % (kind, n, label)
-
-    def cite(m):
-        if m.group(2):
-            return link("src", m.group(2), m.group(0)) if ("src", m.group(2)) in ids else m.group(0)
-        nums = re.findall(r"\d+", m.group(1))
-        if not all(("ref", n) in ids for n in nums):
-            return m.group(0)
-        if len(nums) == 1:
-            return link("ref", nums[0], m.group(0))
-        return "[%s]" % re.sub(r"\d+", lambda d: link("ref", d.group(0), d.group(0)), m.group(1))
-
-    html_text = re.sub(r"<code>\{(\d+)\}</code>", lambda m: link("src", m.group(1), m.group(0))
-                       if ("src", m.group(1)) in ids else m.group(0), html_text)
-    out, skip = [], 0
-    for tok in TOKEN_RE.split(html_text):
-        if tok.startswith("<"):
-            m = re.match(r"<(/?)(a|pre|code|h[1-6])\b", tok, re.I)
-            if m:
-                skip += -1 if m.group(1) else 1
-            out.append(tok)
-        else:
-            out.append(tok if skip else CITE_RE.sub(cite, tok))
-    return re.sub(r"REFLBL([12])(\d+)R", lambda m: ("[%s]" if m.group(1) == "1" else "{%s}") % m.group(2), "".join(out))
-
-
-def render_markdown(text):
-    md = markdown.Markdown(
-        extensions=["extra", "sane_lists", "codehilite", "toc"],
-        extension_configs={
-            "codehilite": {"css_class": "codehilite", "guess_lang": False},
-            "toc": {"slugify": gh_slugify},
-        },
-        output_format="html5",
-    )
-    # pictures in a text load as the reader scrolls to them (a post may carry many heavy GIFs)
-    text, formulas = math_spans(mermaid_blocks(gfm_fixups(text)))
-    body = cite_links(math_restore(md.convert(text), formulas))
-    return re.sub(r"<img (?![^>]*\bloading=)", '<img loading="lazy" decoding="async" ', body)
-
-
 def fetch(url, tries=4):
     last = None
     for i in range(tries):
@@ -439,52 +248,7 @@ def rewrite_relative(html_text, entry, page_of):
     return ATTR_RE.sub(fix, html_text)
 
 
-TOKEN_RE = re.compile(r"(<[^>]+>)")
-BARE_URL_RE = re.compile(r"https?://[^\s<>\"']+")
-
-
-def short_url(url, limit=42):
-    """Readable label for a bare URL: domain + path, trimmed."""
-    parts = urllib.parse.urlsplit(url)
-    label = (parts.netloc[4:] if parts.netloc.startswith("www.") else parts.netloc) + parts.path.rstrip("/")
-    if len(label) > limit:
-        label = label[:limit].rsplit("/", 1)[0] + "/…"
-    return label
-
-
-def linkify_bare(html_text):
-    """Turn bare URLs in text (not in links/code) into short links."""
-    out, skip = [], 0
-    for tok in TOKEN_RE.split(html_text):
-        if tok.startswith("<"):
-            m = re.match(r"<(/?)(a|pre|code)\b", tok, re.I)
-            if m:
-                skip += -1 if m.group(1) else 1
-            out.append(tok)
-        elif skip or "http" not in tok:
-            out.append(tok)
-        else:
-            def link(m):
-                url = html.unescape(m.group(0))
-                tail = ""
-                while url and url[-1] in ".,;:!?)]}":
-                    tail, url = url[-1] + tail, url[:-1]
-                return '<a href="%s">%s</a>%s' % (esc(url, quote=True), esc(short_url(url)), esc(tail))
-            out.append(BARE_URL_RE.sub(link, tok))
-    return "".join(out)
-
-
 # ---------------------------------------------------------------- loading content
-
-def drop_title_line(md, title):
-    """A LinkedIn post usually starts with its headline; on the site the headline is the page title, so a first
-    paragraph that repeats the title (ignoring case, escapes and punctuation) is not shown twice."""
-    norm = lambda x: re.sub(r"[\W_]+", " ", x.replace("\\#", "#")).strip().lower()
-    head, sep, rest = md.lstrip("\n").partition("\n\n")
-    if norm(head) and norm(head) == norm(str(title)):
-        return rest
-    return md
-
 
 def load_posts():
     items = []
@@ -965,52 +729,25 @@ def lang_menu(t, rel, only_default=False):
             % (esc(str(t.get("aria_language", "Language"))), t["lang"].upper(), "".join(items)))
 
 
-# ---- typography: no short word (preposition, conjunction, article) or number left hanging at a line end ----
-SHORT_WORDS = {
-    "ru": "в во на к ко с со у о об обо от до по за из изо и а но не ни для без при над под про как что или да же ли бы то это я мы ты он она их его её ещё уже".split(),
-    "en": "a an the of to in on at by for and or but is as if it I my we no nor via".split(),
-    "es": "a y e o u de el la los las lo un una del al en con por que se no su sus mi ni sin".split(),
-    "sr": "i u na sa s za od do po o a ali da ne ni iz k ka bez pri uz kao".split(),
-    "uz": "va bu u ham har bir yoki bilan".split(),
-}
-_SHORT_ALL = sorted({w for ws in SHORT_WORDS.values() for w in ws}, key=len, reverse=True)
-_SHORT_RE = re.compile(r"(?<![\w\-.\u02bb\u02bc'\u2019])(%s|\d{1,4}|\u2116|\u00a7)[ \t\n]+(?=[^\s<])"
-                       % "|".join(map(re.escape, _SHORT_ALL)), re.IGNORECASE)
-_DASH_RE = re.compile(r"(?<=\S)[ \t\n]+(?=\u2014)")  # "word —": the dash never starts a line
-_SKIP_RE = re.compile(r"<(pre|code|script|style|textarea|svg|kbd|samp|title)\b.*?</\1>|<[^>]*>", re.S | re.I)
-NBSP = "\u00a0"
-
-
-def typo_nbsp(page_html):
-    """Bind short words and numbers to the next word, and a dash to the previous one, with U+00A0 — in text only,
-    never inside tags, attributes, code, scripts or styles. Same rule in every language (lists merged): a
-    non-breaking space after a short word of another language costs nothing."""
-    out, pos = [], 0
-    for m in _SKIP_RE.finditer(page_html):
-        out.append(_fix_text(page_html[pos:m.start()]))
-        out.append(m.group(0))
-        pos = m.end()
-    out.append(_fix_text(page_html[pos:]))
-    return "".join(out)
-
-
-def _fix_text(text):
-    if not text.strip():
-        return text
-    return _DASH_RE.sub(NBSP, _SHORT_RE.sub(lambda m: m.group(1) + NBSP, text))
-
-
 def page(t, title, body, path, description="", lang=None, og_image=None, og_type="website",
-         noindex=False, body_class="", og_title=None, section="", canonical=None, only_default=False, crumbs=None):
+         noindex=False, body_class="", og_title=None, section="", canonical=None, only_default=False, crumbs=None,
+         versions=None):
+    """versions: languages in which this page has its own text (None = all). canonical: the page to index instead
+    of this one, when this one only repeats its text (None = this page itself)."""
     rel = path[len(t["prefix"]):] if t["prefix"] and path.startswith(t["prefix"] + "/") else path
     extra = []
     if not noindex and not only_default and canonical is None:
-        for code, u in LANGS.items():
+        SITEMAP.append(path)
+        codes = [c for c in LANGS if versions is None or c in versions]
+        for code in codes if len(codes) > 1 else ():
             extra.append('<link rel="alternate" hreflang="%s" href="%s">' % (
-                esc(u["html_lang"]), esc(SITE_URL + u["prefix"] + rel)))
-        extra.append('<link rel="alternate" hreflang="x-default" href="%s">' % esc(SITE_URL + rel))
+                esc(LANGS[code]["html_lang"]), esc(SITE_URL + LANGS[code]["prefix"] + rel)))
+        if len(codes) > 1:
+            default = LANGS[DEFAULT_LANG if DEFAULT_LANG in codes else codes[0]]
+            extra.append('<link rel="alternate" hreflang="x-default" href="%s">' % esc(SITE_URL + default["prefix"] + rel))
     if og_image:
         extra.append('<meta property="og:image" content="%s">' % esc(SITE_URL + og_image))
+        extra.append('<meta name="twitter:card" content="summary_large_image">')
     if noindex:
         extra.append('<meta name="robots" content="noindex">')
     if GOATCOUNTER_CODE:
@@ -1034,7 +771,7 @@ def page(t, title, body, path, description="", lang=None, og_image=None, og_type
                theme_dark=S(t, "theme_dark"),
                nav_items=tpl("nav", prefix=t["prefix"], **{k: S(t, k) for k in (
                    "nav_home", "nav_writing", "nav_projects", "nav_teaching", "nav_about", "nav_contact")}),
-               footer_contact=S(t, "footer_contact"),
+               footer_contact=S(t, "footer_contact"), privacy_title=S(t, "privacy_title"),
                footer_copy="".join("<span>%s</span>" % str(line).replace("{mit}", esc(LICENSE_URL))
                                    for line in t["footer_copy"]),
                gc_counter=("https://%s.goatcounter.com/counter/" % GOATCOUNTER_CODE) if GOATCOUNTER_CODE else "",
@@ -1043,7 +780,7 @@ def page(t, title, body, path, description="", lang=None, og_image=None, og_type
 
 
 SECTION_PAGE = {"writing": ("/writing/", "nav_writing"), "projects": ("/projects/", "nav_projects"),
-                "courses": ("/courses/", "nav_teaching"), "cv": ("/cv/", "nav_about")}
+                "courses": ("/courses/", "nav_teaching"), "cv": ("/cv/", "nav_about"), "privacy": ("/privacy/", "privacy_title")}
 
 
 def card_title(item, t):
@@ -1160,6 +897,50 @@ def type_chip(item, t):
     return '<span class="chip type">%s</span>' % S(t, "type_thesis" if thesis else "type_" + item["wtype"])
 
 
+def text_hash(path):
+    """First 8 hex digits of a text file's sha256, the same with LF and CRLF line ends."""
+    with open(path, "rb") as f:
+        return hashlib.sha256(f.read().replace(b"\r\n", b"\n")).hexdigest()[:8]
+
+
+def share_svg(item, t):
+    """The SVG cover to turn into a share picture in t's language (None: no cover, or it is a raster already)."""
+    url = lang_cover(item, item.get("cover_url"), t)
+    return cover_file(item, url) if url and url.endswith(".svg") else None
+
+
+def share_image(item, t):
+    """og:image: social networks show no SVG, so an SVG cover has a PNG twin og/<slug>-<hash of the SVG>.png."""
+    svg = share_svg(item, t)
+    if not svg:
+        cover = item.get("cover_url") or ""
+        return cover if cover.lower().endswith(RASTER) else None
+    name = "og/%s-%s.png" % (item["slug"], text_hash(svg))
+    if not os.path.isfile(os.path.join(ROOT, name)):
+        fail("%s: no share picture for %s, run python tools/make_og.py" % (name, os.path.relpath(svg, ROOT)))
+    return "/" + name
+
+
+def item_versions(item):
+    """Languages in which the item has its own text; elsewhere its page repeats the original."""
+    if item["type"] == "project":
+        return set(LANGS)
+    own = {item["lang"]} | ({"en"} if item["type"] == "paper" and item["paper"].get("abstract_en") else set())
+    return own | {c for c in LANGS if (item["section"], item["slug"], c) in TRANSLATIONS}
+
+
+def absolute_files(html_text, item):
+    """A post's pictures and attachments are published once, next to its default-language page: relative links in
+    every language lead there."""
+    def fix(m):
+        url = html.unescape(m.group(3)).strip()
+        if not url or url.startswith(("#", "/")) or SCHEME_RE.match(url):
+            return m.group(0)
+        path = posixpath.normpath(item_url(item) + url) + ("/" if url.endswith("/") else "")
+        return "%s%s%s%s" % (m.group(1), m.group(2), esc(path), m.group(2))
+    return ATTR_RE.sub(fix, html_text)
+
+
 EYE_SVG = ('<svg viewBox="0 0 24 24" width="13" height="13" aria-hidden="true"><path fill="none" stroke="currentColor" '
            'stroke-width="2" d="M1.5 12S5.5 5 12 5s10.5 7 10.5 7-4 7-10.5 7S1.5 12 1.5 12z"/>'
            '<circle cx="12" cy="12" r="3" fill="currentColor"/></svg>')
@@ -1263,29 +1044,34 @@ def article_page(item, t):
         hero = cover_imgs(item, page_cover(item), "hero-cover", lazy=False)
     tr = tr_of(item, t)
     title, title_lang = str(loc(item["title"], t)), text_lang(item, "title", t)
-    summary, text_lang_, content, canonical = str(loc(item["summary"], t)), item["lang"], item["body_html"], item_url(item)
+    summary, text_lang_, content = str(loc(item["summary"], t)), item["lang"], item["body_html"]
+    # a page that only repeats the original's text points search engines at the original's own page
+    versions = item_versions(item)
+    canonical = None if t["lang"] in versions else item_url(item, LANGS.get(item["lang"]))
     if item["type"] == "paper":
         if tr:
             title, title_lang, summary = str(tr["meta"]["title"]), t["html_lang"], str(tr["meta"]["summary"])
         orig = item["paper"]["title"] if t["lang"] != item["lang"] else None  # original title, in its language
         orig_lang = item["lang"]
         subtitle = '<p class="subtitle" lang="%s">%s</p>' % (esc(orig_lang), esc(orig)) if orig else ""
-        content, text_lang_, canonical = paper_body(item, t, tr), t["html_lang"], None
+        content, text_lang_ = paper_body(item, t, tr), t["html_lang"]
     elif item["type"] == "project":  # written in every language: the page is in t's language
-        text_lang_, canonical = t["html_lang"], None
+        text_lang_ = t["html_lang"]
         subtitle = '<p class="subtitle" lang="%s">%s</p>' % (esc(t["html_lang"]), esc(str(item["tagline"][t["lang"]])))
         content = mark_link_langs(linkify_bare(render_markdown(item["body_md"][t["lang"]])))
     elif item["section"] == "courses" and t["lang"] != item["lang"] and t.get("course_lang_note"):
         content = '<p class="tr-note">%s</p>' % S(t, "course_lang_note") + content  # courses are not translated
     elif tr:  # a reviewed translation of the text into this UI language
         title, title_lang, summary = str(tr["meta"]["title"]), t["html_lang"], str(tr["meta"]["summary"])
-        text_lang_, canonical = t["html_lang"], None
+        text_lang_ = t["html_lang"]
         subtitle, body_md = "", tr["body"]
         m = re.match(r"\A\s*#\s+(.+?)\s*#*\s*\n", body_md)
         if m and item["type"] == "external":  # the text's own H1 is the subtitle, as on the original's page
             subtitle = '<p class="subtitle">%s</p>' % esc(m.group(1).strip())
             body_md = body_md[m.end():]
         content = tr_note(item, tr, t) + tr_body_html(item, dict(tr, body=body_md))
+    if item["type"] == "post":
+        content = absolute_files(content, item)
     content = mark_inline_links(localize_site_links(content, item, t))
     kind = kind_of(item, t)
     if item["section"] == "writing":  # the type chip already says it ("Note" chip + "NOTE" label read as a stutter)
@@ -1301,10 +1087,9 @@ def article_page(item, t):
                subtitle=subtitle, author=S(t, "author"), source_top=" · " + source_top if source_top else "",
                demo=demo, content=content, cta=cta, type_chip=type_chip(item, t),
                back_href="%s/%s/" % (t["prefix"], item["section"]), back_text=S(t, back))
-    cover = item.get("cover_url") or ""
     return page(t, "%s — %s" % (title, t["author"]), body, item_url(item, t),
                 description=summary,
-                canonical=canonical, og_image=cover if cover.lower().endswith(RASTER) else None, og_type="article",
+                canonical=canonical, versions=versions, og_image=share_image(item, t), og_type="article",
                 section=NAV_OF[item["section"]], crumbs=(item["section"], title, item))
 
 
@@ -1442,6 +1227,30 @@ def cv_page(t):
                 description=t["cv_description"], og_type="profile", section="about", crumbs=("cv", None))
 
 
+def privacy_page(t):
+    path = os.path.join(ROOT, "content", "privacy.%s.html" % t["lang"])
+    with open(path, encoding="utf-8") as f:
+        body = string.Template(f.read()).substitute(prefix=t["prefix"], title=S(t, "privacy_title"))
+    return page(t, "%s — %s" % (t["privacy_title"], t["author"]), body, t["prefix"] + "/privacy/",
+                description=t["privacy_description"], section="contact", crumbs=("privacy", None))
+
+
+def not_found_page(t0):
+    """404.html: one file for every missing address, so it holds the text in all languages and shows the one the
+    address starts with (without JS: all of them)."""
+    blocks = "\n".join('<section class="nf" lang="%s" data-prefix="%s"><h1>%s</h1><p class="lead">%s</p>'
+                       '<p><a class="btn sun big" href="%s/">%s</a></p></section>' % (
+                           esc(t["html_lang"]), esc(t["prefix"]), S(t, "nf_title"), S(t, "nf_text"), t["prefix"], S(t, "nav_home"))
+                       for t in LANGS.values())
+    return page(t0, "404 — %s" % t0["author"], tpl("404", blocks=blocks), "/", description=t0["nf_text"],
+                canonical="/404.html", noindex=True)
+
+
+def sitemap():
+    return ('<?xml version="1.0" encoding="UTF-8"?>\n<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n%s\n</urlset>\n'
+            % "\n".join("<url><loc>%s</loc></url>" % esc(SITE_URL + p) for p in sorted(SITEMAP)))
+
+
 def stylesheet():
     with open(os.path.join(ROOT, "assets", "site.css"), encoding="utf-8") as f:
         css = f.read()
@@ -1463,6 +1272,10 @@ def write(path, text):
         f.write(text)
 
 
+def load_items(offline=False):
+    return load_posts() + load_external(offline) + load_projects()
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--out", default=os.path.join(ROOT, "_site"))
@@ -1473,7 +1286,7 @@ def main():
     langs = load_languages()
     LANGS.update(langs)
     t0 = langs[DEFAULT_LANG]
-    items = load_posts() + load_external(args.offline) + load_projects()
+    items = load_items(args.offline)
     PAPERS.extend(i for i in items if i["type"] == "paper")
     keys = [(i["section"], i["slug"]) for i in items]
     dupes = {k for k in keys if keys.count(k) > 1}
@@ -1491,8 +1304,9 @@ def main():
     css = stylesheet()
     ASSET_V["site.css"] = hashlib.sha256(css.encode("utf-8")).hexdigest()[:8]
     write(os.path.join(out, "assets", "site.css"), css)
-    if os.path.isdir(os.path.join(ROOT, "covers")):
-        shutil.copytree(os.path.join(ROOT, "covers"), os.path.join(out, "covers"))
+    for folder in ("covers", "og"):
+        if os.path.isdir(os.path.join(ROOT, folder)):
+            shutil.copytree(os.path.join(ROOT, folder), os.path.join(out, folder))
     for item in PAPERS:  # PDF copies of the publications: /papers/<slug>.pdf
         if item["paper"].get("pdf_copy"):
             os.makedirs(os.path.join(out, "papers"), exist_ok=True)
@@ -1507,6 +1321,7 @@ def main():
         if not os.path.isfile(os.path.join(ROOT, "content", "cv.%s.html" % t["lang"])):
             fail("content/cv.%s.html is missing for i18n/%s.yml" % (t["lang"], t["lang"]))
         write(os.path.join(root, "cv", "index.html"), cv_page(t))
+        write(os.path.join(root, "privacy", "index.html"), privacy_page(t))
         for section in ALL_SECTIONS:
             write(os.path.join(root, section, "index.html"), list_page(items, section, t))
 
@@ -1519,12 +1334,15 @@ def main():
 
     # item pages: the text stays in its own language, the page around it exists in every UI language
     for item in items:
+        if item["type"] == "post":  # images / attachments: one copy for all languages, see absolute_files()
+            shutil.copytree(item["folder"], os.path.join(out, item["section"], item["slug"]), ignore=shutil.ignore_patterns("*.md"))
         for t in langs.values():
             dest = os.path.join(out, t["prefix"].lstrip("/"), item["section"], item["slug"])
-            if item["type"] == "post":  # the post's images / attachments go next to its page
-                shutil.copytree(item["folder"], dest, ignore=shutil.ignore_patterns("*.md"))
             write(os.path.join(dest, "index.html"), article_page(item, t))
     write(os.path.join(out, "writing", "covers", "index.html"), covers_page(items, t0))
+    write(os.path.join(out, "404.html"), not_found_page(t0))  # GitHub Pages serves it for any missing address
+    write(os.path.join(out, "sitemap.xml"), sitemap())
+    write(os.path.join(out, "robots.txt"), "User-agent: *\nAllow: /\n\nSitemap: %s/sitemap.xml\n" % SITE_URL)
 
     counts = {}
     for i in items:

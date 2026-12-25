@@ -16,9 +16,6 @@ try { var t = localStorage.getItem("theme"); if (t === "light" || t === "dark") 
 $head_extra
 <link rel="canonical" href="$canonical">
 <link rel="icon" href="$favicon_url" type="image/svg+xml">
-<link rel="preconnect" href="https://fonts.googleapis.com">
-<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@400;500&family=Source+Serif+4:ital,opsz,wght@0,8..60,400;0,8..60,500;0,8..60,600;1,8..60,400&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="$css_url">
 </head>
 <body class="$body_class" data-section="$section" id="top">
@@ -48,7 +45,7 @@ $head_extra
 $crumbs
 $body
     <footer>
-      <span><a href="$prefix/#contact">$footer_contact</a> · <a href="https://www.linkedin.com/in/golikovkirill/">LinkedIn</a> · <a href="https://github.com/favorart">GitHub</a></span>
+      <span><a href="$prefix/#contact">$footer_contact</a> · <a href="https://www.linkedin.com/in/golikovkirill/">LinkedIn</a> · <a href="https://github.com/favorart">GitHub</a> · <a href="$prefix/privacy/">$privacy_title</a></span>
       <p class="copy">$footer_copy</p>
     </footer>
   </main>

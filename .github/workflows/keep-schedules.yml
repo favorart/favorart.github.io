@@ -1,0 +1,25 @@
+name: Keep schedules on
+
+# GitHub switches scheduled workflows off after 60 days without activity in a public repo: the daily build, the
+# weekly report and the digest would stop silently. Enabling a workflow again restarts its 60 days.
+on:
+  schedule:
+    - cron: "23 5 * * 3"   # Wednesday 05:23 UTC
+  workflow_dispatch:
+
+permissions:
+  actions: write
+
+jobs:
+  enable:
+    runs-on: ubuntu-latest
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for f in pages.yml weekly-report.yml site-digest.yml keep-schedules.yml; do
+            w="repos/$GITHUB_REPOSITORY/actions/workflows/$f"
+            if [ "$(gh api "$w" -q .state)" = disabled_manually ]; then echo "$f: switched off by hand, left alone"; continue; fi
+            gh api -X PUT "$w/enable"
+            echo "$f: on"
+          done

@@ -15,6 +15,7 @@ import os
 import re
 import ssl
 import sys
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -22,9 +23,11 @@ import urllib.request
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ATTR_RE = re.compile(r'\b(?:href|src)\s*=\s*(["\'])(https?://.*?)\1', re.S)
 LOGIN = ("linkedin.com", "lnkd.in", "vk.com", "vk.ru", "facebook.com", "instagram.com", "x.com", "twitter.com")
-SKIP = ("favorart.github.io", "fonts.googleapis.com", "fonts.gstatic.com", "gc.zgo.at", "goatcounter.com",
+SKIP = ("favorart.github.io", "gc.zgo.at", "goatcounter.com",
         "cdn.jsdelivr.net", "localhost")
 # answer scripts with 403/307 but open in a browser (checked by hand): reported as "bot", not as broken
+SLOW = {"wikipedia.org": 0.4}  # hosts that answer 429 to a quick series: pause between requests, seconds
+RETRIES = 3  # after a 429
 BOT_WALL = ("stackoverflow.com", "vk.company")
 UA = ("Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) "
       "Chrome/130.0 Safari/537.36")
@@ -53,8 +56,10 @@ def iri_to_uri(url):
                                     urllib.parse.quote(u.query, safe="=&%+/:,;@!$'()*-._~"), ""))
 
 
-def check(url):
-    req = urllib.request.Request(iri_to_uri(url), headers={"User-Agent": UA, "Accept": "text/html,*/*;q=0.8",
+def request(url):
+    # Wikimedia throttles scripts that pretend to be a browser: tell it what this is
+    ua = "site-link-check/1.0" if on(host_of(url), SLOW) else UA
+    req = urllib.request.Request(iri_to_uri(url), headers={"User-Agent": ua, "Accept": "text/html,*/*;q=0.8",
                                                "Accept-Language": "en,ru;q=0.8"})
     try:
         with urllib.request.urlopen(req, timeout=25, context=ssl.create_default_context()) as r:
@@ -65,9 +70,25 @@ def check(url):
     except urllib.error.HTTPError as e:
         if on(host_of(url), BOT_WALL) and e.code in (403, 307, 429):
             return None, None
-        return str(e.code), ""
+        return str(e.code), e.headers.get("Retry-After") or "" if e.code == 429 else ""
     except Exception as e:  # DNS, TLS, timeout
         return "error", "%s: %s" % (type(e).__name__, e)
+
+
+def check_domain(urls):
+    """Check the links of one domain one after another: many requests at once look like an attack to it."""
+    found = {}
+    for n, url in enumerate(urls):
+        pause = SLOW.get(base_domain(host_of(url)), 0.1)
+        if n:
+            time.sleep(pause)
+        for attempt in range(RETRIES + 1):
+            status, note = request(url)
+            if status != "429" or attempt == RETRIES:
+                break
+            time.sleep(min(int(note), 30) if note.isdigit() else 5 * (attempt + 1))
+        found[url] = (status, note)
+    return found
 
 
 def main():
@@ -87,15 +108,24 @@ def main():
                     h = host_of(url)
                     if h and not on(h, SKIP) and not on(h, LOGIN):
                         where[url].add(page.replace("//", "/"))
-    problems = []
-    with concurrent.futures.ThreadPoolExecutor(max_workers=12) as pool:
-        for url, (status, note) in zip(where, pool.map(check, list(where))):
-            if status:
-                problems.append((status, url, note))
+    domains = collections.defaultdict(list)
+    for url in where:
+        domains[base_domain(host_of(url))].append(url)
+    problems, skipped = [], []
+    with concurrent.futures.ThreadPoolExecutor(max_workers=24) as pool:
+        for found in pool.map(check_domain, sorted(domains.values(), key=len, reverse=True)):
+            for url, (status, note) in found.items():
+                if status == "429":  # the host refuses to answer now: nothing is known about the link
+                    skipped.append(url)
+                elif status:
+                    problems.append((status, url, note))
     for status, url, note in sorted(problems):
         pages = sorted(where[url])
         print("%s\t%s\t%s\t(%d pages: %s)" % (status, url, note, len(pages), " ".join(pages[:3])))
-    print("%d external URLs checked, %d problems" % (len(where), len(problems)), file=sys.stderr)
+    for url in sorted(skipped):
+        print("not checked (429)\t%s" % url)
+    print("%d external URLs checked, %d problems, %d not checked (too many requests)" % (
+        len(where) - len(skipped), len(problems), len(skipped)), file=sys.stderr)
     sys.exit(1 if strict and problems else 0)
 
 
